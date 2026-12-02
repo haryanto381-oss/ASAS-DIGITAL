@@ -494,16 +494,32 @@
         <div class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">
+              <button id="btnSyncSheets" onclick="fetchFromGoogleSheets(true)" class="px-3.5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer">
+                🔄 Sinkronkan dari Google Sheets
+              </button>
+              <button onclick="testGasConnection()" class="px-3.5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer">
+                📡 Uji Koneksi Server
+              </button>
               <button onclick="generateSimulatedStudents()" class="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer">
                 🧪 Muat Data Simulasi (6 Siswa)
-              </button>
-              <button onclick="fetchFromGoogleSheets()" class="px-3.5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer">
-                🔄 Tarik Data dari Google Sheets
               </button>
               <button onclick="exportResultsToExcel()" class="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer">
                 📥 Unduh Rekap Excel (.xlsx)
               </button>
             </div>
+
+            <!-- Toggle Tampilkan Nilai ke Siswa -->
+            <label class="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer">
+              <input type="checkbox" id="toggleShowScoreToStudent" onchange="saveAdminSettings()" class="w-4 h-4 accent-blue-600 rounded" />
+              <span>Tampilkan Nilai ke Siswa Setelah Selesai</span>
+            </label>
+          </div>
+
+          <!-- Status Sinkronisasi Real-Time Server -->
+          <div id="adminSyncBanner" class="px-3.5 py-2 rounded-xl bg-sky-50 border border-sky-200 text-xs font-semibold text-sky-900 flex items-center justify-between gap-2">
+            <span id="adminSyncStatusText">☁️ Terhubung ke Server Google Sheets SDN 014 Karya Tunas Jaya.</span>
+            <span id="adminLastSyncTime" class="text-[11px] text-sky-700 font-mono"></span>
+          </div>
 
             <!-- Toggle Tampilkan Nilai ke Siswa -->
             <label class="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer">
@@ -660,51 +676,58 @@
           </div>
           <pre id="gasCodeBlock" class="bg-slate-900 text-emerald-300 p-4 rounded-2xl text-xs font-mono overflow-x-auto leading-relaxed">function doPost(e) {
   var lock = LockService.getScriptLock();
-  lock.tryLock(15000); // Mencegah data tertimpa saat 40 siswa kirim bersamaan
+  lock.tryLock(10000); // Mencegah data bertabrakan jika 40 anak klik selesai bersamaan
+
   try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var data = JSON.parse(e.postData.contents);
-    var sheetName = "REKAP_SEMUA";
-    var sheet = ss.getSheetByName(sheetName);
-    if (!sheet) {
-      sheet = ss.insertSheet(sheetName);
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+    
+    if (sheet.getLastRow() === 0) {
       sheet.appendRow([
-        "Timestamp", "ID_Unik", "NISN", "Nama_Siswa", "Kelas",
-        "Mata_Pelajaran", "Benar", "Salah", "Kosong", "Skor_Mentah",
-        "Nilai_Akhir", "Pelanggaran_Tab", "Waktu_Selesai", "Detail_Jawaban"
+        "Waktu Kirim", "ID Unik", "NISN", "Nama Siswa", "Kelas",
+        "Mata Pelajaran", "Benar", "Salah", "Kosong", "Skor",
+        "Skor Maks", "Nilai Akhir", "Durasi", "Pelanggaran Tab", "Detail Jawaban"
       ]);
-      sheet.getRange(1, 1, 1, 14).setFontWeight("bold").setBackground("#dbeafe");
+      sheet.getRange(1, 1, 1, 15).setFontWeight("bold").setBackground("#dbeafe");
     }
 
-    // Cek duplikasi pengiriman (1 NISN + 1 Mapel = 1 baris)
-    var lastRow = sheet.getLastRow();
-    if (lastRow > 1) {
-      var existingIds = sheet.getRange(2, 2, lastRow - 1, 1).getValues().flat();
-      if (existingIds.indexOf(data.uniqueKey) !== -1) {
-        return ContentService.createTextOutput(JSON.stringify({ status: "duplicate", message: "Data sudah tercatat sebelumnya" }))
+    var rawData = (e && e.postData && e.postData.contents) ? e.postData.contents : (e && e.parameter && e.parameter.data ? e.parameter.data : null);
+    if (!rawData) {
+      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Data kosong" }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var data = JSON.parse(rawData);
+
+    // Cek duplikasi NISN + Mapel
+    var rows = sheet.getDataRange().getValues();
+    for (var i = 1; i < rows.length; i++) {
+      if (String(rows[i][2]).replace(/^'/, "") === String(data.nisn) && String(rows[i][5]) === String(data.mapel)) {
+        return ContentService.createTextOutput(JSON.stringify({ status: "duplicate" }))
           .setMimeType(ContentService.MimeType.JSON);
       }
     }
 
     sheet.appendRow([
       new Date(),
-      data.uniqueKey,
-      "'" + data.nisn,
+      data.id || "",
+      "'" + String(data.nisn),
       data.nama,
       data.kelas,
       data.mapel,
-      data.benar,
-      data.salah,
-      data.kosong,
-      data.skorMentah,
-      data.nilaiAkhir,
-      data.violations,
-      data.waktuSelesai,
-      JSON.stringify(data.answers)
+      Number(data.benar) || 0,
+      Number(data.salah) || 0,
+      Number(data.kosong) || 0,
+      Number(data.skor) || 0,
+      Number(data.skorMaks) || 0,
+      Number(data.nilai) || 0,
+      data.durasi || "-",
+      Number(data.pelanggaran) || 0,
+      JSON.stringify(data.jawaban || {})
     ]);
 
     return ContentService.createTextOutput(JSON.stringify({ status: "success" }))
       .setMimeType(ContentService.MimeType.JSON);
+
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() }))
       .setMimeType(ContentService.MimeType.JSON);
@@ -714,30 +737,30 @@
 }
 
 function doGet(e) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName("REKAP_SEMUA");
-  if (!sheet || sheet.getLastRow() < 2) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "empty", records: [] }))
-      .setMimeType(ContentService.MimeType.JSON);
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  var rows = sheet.getDataRange().getValues();
+  var result = [];
+
+  for (var i = 1; i < rows.length; i++) {
+    result.push({
+      waktu: rows[i][0],
+      id: rows[i][1],
+      nisn: String(rows[i][2]).replace(/^'/, ""),
+      nama: rows[i][3],
+      kelas: rows[i][4],
+      mapel: rows[i][5],
+      benar: rows[i][6],
+      salah: rows[i][7],
+      kosong: rows[i][8],
+      skor: rows[i][9],
+      skorMaks: rows[i][10],
+      nilai: rows[i][11],
+      durasi: rows[i][12],
+      pelanggaran: rows[i][13]
+    });
   }
-  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 13).getValues();
-  var records = rows.map(function(r) {
-    return {
-      uniqueKey: r[1],
-      nisn: String(r[2]).replace(/^'/, ""),
-      nama: r[3],
-      kelas: r[4],
-      mapel: r[5],
-      benar: Number(r[6]),
-      salah: Number(r[7]),
-      kosong: Number(r[8]),
-      skorMentah: Number(r[9]),
-      nilaiAkhir: Number(r[10]),
-      violations: Number(r[11]),
-      waktuSelesai: String(r[12])
-    };
-  });
-  return ContentService.createTextOutput(JSON.stringify({ status: "success", records: records }))
+
+  return ContentService.createTextOutput(JSON.stringify({ status: "ok", data: result }))
     .setMimeType(ContentService.MimeType.JSON);
 }</pre>
         </div>
@@ -796,7 +819,7 @@ function doGet(e) {
         <h3 class="text-lg font-extrabold text-slate-800">Akses Panel Guru</h3>
         <button onclick="closeAdminLogin()" class="text-slate-400 hover:text-slate-600 font-bold text-lg cursor-pointer">✕</button>
       </div>
-      <p class="text-xs text-slate-500">Masukkan PIN Keamanan Guru SDN 014 Karya Tunas Jaya (GUNAKAN PIN GURU).</p>
+      <p class="text-xs text-slate-500">Masukkan PIN Keamanan Guru SDN 014 Karya Tunas Jaya (Default: <code>guru014</code>).</p>
       <input type="password" id="adminPinInput" placeholder="Masukkan PIN Guru..." onkeydown="if(event.key==='Enter') verifyAdminPin()"
         class="w-full px-4 py-3 rounded-2xl border-2 border-slate-200 focus:border-blue-500 outline-none text-base font-bold" />
       <p id="adminPinError" class="hidden text-xs font-bold text-red-600">PIN salah! Silakan coba lagi.</p>
@@ -1477,14 +1500,25 @@ function doGet(e) {
     };
 
     /*************************************************************************
-     * 4. STATE APLIKASI & PENYIMPANAN LOCALSTORAGE
+     * 4. STATE APLIKASI & PENYIMPANAN LOCALSTORAGE + DEFAULT GOOGLE APPS SCRIPT
      *************************************************************************/
+    const DEFAULT_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxhINKQ-BYa0PO_MaiQ0nA06YHBxZADpHjQWrgM2C32hyN_Zik0Ta6N4N11rGSZr7fN/exec";
+
     const STORAGE_KEYS = {
       ACTIVE_SESSION: 'asas_sdn014_active_session_v1',
       COMPLETED_RECORDS: 'asas_sdn014_completed_records_v1',
       LOCKED_EXAMS: 'asas_sdn014_locked_exams_v1',
-      ADMIN_SETTINGS: 'asas_sdn014_admin_settings_v1'
+      ADMIN_SETTINGS: 'asas_sdn014_admin_settings_v1',
+      SCRIPT_URL: 'asas_script_url'
     };
+
+    function getActiveScriptUrl() {
+      const customUrl = (localStorage.getItem(STORAGE_KEYS.SCRIPT_URL) || '').trim();
+      if (customUrl) return customUrl;
+      const settings = JSON.parse(localStorage.getItem(STORAGE_KEYS.ADMIN_SETTINGS) || '{}');
+      if (settings.gasUrl && settings.gasUrl.trim()) return settings.gasUrl.trim();
+      return DEFAULT_APPS_SCRIPT_URL;
+    }
 
     let selectedSubjectId = 'pancasila';
     let currentSession = null; // { nama, nisn, kelas, subjectId, startTime, endTime, currentIdx, answers: {}, flags: {}, violations: 0 }
@@ -2064,8 +2098,11 @@ function doGet(e) {
       const subObj = SUBJECTS_META.find(s => s.id === currentSession.subjectId);
       const graded = gradeExamSession(currentSession);
       const nowStr = new Date().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+      const elapsedSec = Math.max(1, Math.round((Date.now() - (currentSession.startTime || Date.now())) / 1000));
+      const durasiStr = `${Math.floor(elapsedSec / 60)} menit ${elapsedSec % 60} detik`;
 
       const record = {
+        id: currentSession.uniqueKey,
         uniqueKey: currentSession.uniqueKey,
         nisn: currentSession.nisn,
         nama: currentSession.nama,
@@ -2075,12 +2112,18 @@ function doGet(e) {
         benar: graded.benar,
         salah: graded.salah,
         kosong: graded.kosong,
+        skor: graded.skorMentah,
         skorMentah: graded.skorMentah,
+        skorMaks: graded.skorMaksimal,
+        nilai: graded.nilaiAkhir,
         nilaiAkhir: graded.nilaiAkhir,
+        durasi: durasiStr,
+        pelanggaran: currentSession.violations || 0,
         violations: currentSession.violations || 0,
         waktuSelesai: nowStr,
         reason,
         synced: false,
+        jawaban: currentSession.answers,
         answers: currentSession.answers
       };
 
@@ -2130,17 +2173,35 @@ function doGet(e) {
         document.getElementById('finScoreUnlockedBox').classList.add('hidden');
       }
 
-      // Kirim ke Google Apps Script jika URL telah disetel guru
-      await pushSingleRecordToGAS(record);
+      // Kirim otomatis ke Google Apps Script (menggunakan DEFAULT_APPS_SCRIPT_URL / custom URL)
+      await submitToGoogleSheets(record);
     }
 
-    async function pushSingleRecordToGAS(record) {
-      const settings = JSON.parse(localStorage.getItem(STORAGE_KEYS.ADMIN_SETTINGS) || '{}');
-      const gasUrl = (settings.gasUrl || '').trim();
+    function buildGasPayload(record) {
+      return {
+        id: record.id || record.uniqueKey,
+        nisn: String(record.nisn),
+        nama: record.nama,
+        kelas: record.kelas,
+        mapel: record.mapel,
+        benar: Number(record.benar) || 0,
+        salah: Number(record.salah) || 0,
+        kosong: Number(record.kosong) || 0,
+        skor: Number(record.skor ?? record.skorMentah) || 0,
+        skorMaks: Number(record.skorMaks) || 40,
+        nilai: Number(record.nilai ?? record.nilaiAkhir) || 0,
+        durasi: record.durasi || '-',
+        pelanggaran: Number(record.pelanggaran ?? record.violations) || 0,
+        jawaban: record.jawaban || record.answers || {}
+      };
+    }
+
+    async function submitToGoogleSheets(record) {
+      const scriptUrl = getActiveScriptUrl();
       const statusBadge = document.getElementById('finSyncStatus');
       const retryBtn = document.getElementById('btnRetrySync');
 
-      if (!gasUrl) {
+      if (!scriptUrl) {
         statusBadge.className = 'px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-100 text-emerald-800';
         statusBadge.textContent = '✓ Tersimpan di Sistem Lokal Sekolah';
         retryBtn.classList.add('hidden');
@@ -2155,23 +2216,27 @@ function doGet(e) {
       }
 
       statusBadge.className = 'px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-100 text-blue-800';
-      statusBadge.textContent = '⏳ Mengirim ke Google Drive Guru...';
+      statusBadge.textContent = '⏳ Mengirim jawaban ke Google Sheets Guru...';
+
+      const payload = buildGasPayload(record);
 
       try {
-        await fetch(gasUrl, {
+        // Menggunakan text/plain;charset=utf-8 + mode no-cors agar bebas preflight CORS di HP Android
+        await fetch(scriptUrl, {
           method: 'POST',
           mode: 'no-cors',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(record)
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload)
         });
+
         record.synced = true;
         markRecordSyncedLocally(record.uniqueKey);
         statusBadge.className = 'px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-100 text-emerald-800';
-        statusBadge.textContent = '✓ Terkirim ke Google Drive Guru';
+        statusBadge.textContent = '✓ Berhasil Terkirim ke Google Sheets Guru';
         retryBtn.classList.add('hidden');
       } catch (err) {
         statusBadge.className = 'px-2.5 py-1 rounded-lg text-xs font-bold bg-red-100 text-red-800';
-        statusBadge.textContent = '⚠️ Gagal Sinkron — Tersimpan Aman di Perangkat';
+        statusBadge.textContent = '⚠️ Koneksi Terganggu — Klik Kirim Ulang di Bawah';
         retryBtn.classList.remove('hidden');
       }
     }
@@ -2187,24 +2252,23 @@ function doGet(e) {
 
     async function manualRetrySync() {
       if (lastSubmittedRecord) {
-        await pushSingleRecordToGAS(lastSubmittedRecord);
+        await submitToGoogleSheets(lastSubmittedRecord);
       }
     }
 
     async function syncPendingRecordsToGAS() {
-      const settings = JSON.parse(localStorage.getItem(STORAGE_KEYS.ADMIN_SETTINGS) || '{}');
-      const gasUrl = (settings.gasUrl || '').trim();
-      if (!gasUrl || !navigator.onLine) return;
+      const scriptUrl = getActiveScriptUrl();
+      if (!scriptUrl || !navigator.onLine) return;
 
       const allRecords = JSON.parse(localStorage.getItem(STORAGE_KEYS.COMPLETED_RECORDS) || '[]');
       for (const rec of allRecords) {
         if (!rec.synced) {
           try {
-            await fetch(gasUrl, {
+            await fetch(scriptUrl, {
               method: 'POST',
               mode: 'no-cors',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(rec)
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify(buildGasPayload(rec))
             });
             rec.synced = true;
           } catch (e) {}
@@ -2256,6 +2320,9 @@ function doGet(e) {
       renderAdminTable();
       renderSyllabusTab();
       renderBankSoalList();
+
+      // Otomatis menarik data terbaru dari Google Sheets saat Panel Guru dibuka
+      fetchFromGoogleSheets(false);
     }
 
     function exitAdminPanel() {
@@ -2293,10 +2360,10 @@ function doGet(e) {
     function loadAdminSettingsToUI() {
       const settings = JSON.parse(localStorage.getItem(STORAGE_KEYS.ADMIN_SETTINGS) || '{}');
       document.getElementById('toggleShowScoreToStudent').checked = !!settings.showScoreToStudent;
-      document.getElementById('gasUrlInput').value = settings.gasUrl || '';
-      if (settings.gasUrl) {
-        document.getElementById('gasUrlStatus').textContent = `Status: Terkonfigurasi ke Google Apps Script (${settings.gasUrl.slice(0, 48)}...)`;
-      }
+      const activeUrl = getActiveScriptUrl();
+      document.getElementById('gasUrlInput').value = activeUrl;
+      document.getElementById('gasUrlStatus').textContent =
+        `Status: URL Web App Aktif (${activeUrl.slice(0, 52)}...) — Siap menerima kiriman dari semua HP siswa.`;
     }
 
     function saveAdminSettings() {
@@ -2307,78 +2374,134 @@ function doGet(e) {
     }
 
     function saveGasUrl() {
-      const url = document.getElementById('gasUrlInput').value.trim();
+      const inputVal = document.getElementById('gasUrlInput').value.trim();
+      const finalUrl = inputVal || DEFAULT_APPS_SCRIPT_URL;
+      localStorage.setItem(STORAGE_KEYS.SCRIPT_URL, finalUrl);
+
       const settings = JSON.parse(localStorage.getItem(STORAGE_KEYS.ADMIN_SETTINGS) || '{}');
-      settings.gasUrl = url;
+      settings.gasUrl = finalUrl;
       localStorage.setItem(STORAGE_KEYS.ADMIN_SETTINGS, JSON.stringify(settings));
-      document.getElementById('gasUrlStatus').textContent = url
-        ? `Status: URL Web App tersimpan & siap digunakan.`
-        : `Status: URL dikosongkan (mode lokal).`;
+
+      document.getElementById('gasUrlInput').value = finalUrl;
+      document.getElementById('gasUrlStatus').textContent =
+        `Status: URL Web App tersimpan & aktif (${finalUrl.slice(0, 52)}...).`;
       showToast('URL Google Apps Script disimpan!');
     }
-
-    function generateSimulatedStudents() {
-      const samples = [
-        { nisn:'0146001', nama:'Ahmad Fauzan Alfarizi', kelas:'VI-A', subjectId:'pancasila', benar:32, salah:3, kosong:0, skorMentah:37, nilaiAkhir:92.5, violations:0 },
-        { nisn:'0146002', nama:'Rania Putri Maharani', kelas:'VI-B', subjectId:'bindo', benar:34, salah:1, kosong:0, skorMentah:39, nilaiAkhir:97.5, violations:0 },
-        { nisn:'0146003', nama:'Dimas Pratama Saputra', kelas:'VI-A', subjectId:'matematika', benar:27, salah:7, kosong:1, skorMentah:31, nilaiAkhir:77.5, violations:1 },
-        { nisn:'0146004', nama:'Siti Aisyah Nurhaliza', kelas:'VI-C', subjectId:'ipas', benar:30, salah:5, kosong:0, skorMentah:35, nilaiAkhir:87.5, violations:0 },
-        { nisn:'0146005', nama:'I Made Bagus Wijaya', kelas:'VI-B', subjectId:'senirupa', benar:31, salah:4, kosong:0, skorMentah:36, nilaiAkhir:90.0, violations:0 },
-        { nisn:'0146006', nama:'Cici Amelia Rahmawati', kelas:'VI-C', subjectId:'binggris', benar:29, salah:6, kosong:0, skorMentah:33, nilaiAkhir:82.5, violations:0 }
-      ];
-
-      const existing = JSON.parse(localStorage.getItem(STORAGE_KEYS.COMPLETED_RECORDS) || '[]');
-      const nowStr = new Date().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
-
-      samples.forEach(s => {
-        const subObj = SUBJECTS_META.find(m => m.id === s.subjectId);
-        const rec = {
-          ...s,
-          uniqueKey: `${s.nisn}_${s.subjectId}`,
-          mapel: subObj.name,
-          waktuSelesai: nowStr,
-          synced: false
-        };
-        if (!existing.some(e => e.uniqueKey === rec.uniqueKey)) {
-          existing.push(rec);
-        }
-      });
-
-      localStorage.setItem(STORAGE_KEYS.COMPLETED_RECORDS, JSON.stringify(existing));
-      renderAdminTable();
-      showToast('6 data simulasi peserta didik berhasil ditambahkan!');
-    }
-
-    async function fetchFromGoogleSheets() {
-      const settings = JSON.parse(localStorage.getItem(STORAGE_KEYS.ADMIN_SETTINGS) || '{}');
-      const gasUrl = (settings.gasUrl || '').trim();
-      if (!gasUrl) {
-        showToast('⚠️ Isi URL Web App Google Apps Script terlebih dahulu di tab Integrasi Google Drive!');
-        return;
-      }
-      showToast('⏳ Mengambil rekap data dari Google Sheets...');
+    async function testGasConnection() {
+      const scriptUrl = getActiveScriptUrl();
+      const statusText = document.getElementById('adminSyncStatusText');
+      statusText.textContent = '⏳ Menguji koneksi ke server Google Apps Script...';
+      showToast('⏳ Menguji koneksi server...');
       try {
-        const resp = await fetch(gasUrl);
-        const data = await resp.json();
-        if (data && Array.isArray(data.records)) {
-          const existing = JSON.parse(localStorage.getItem(STORAGE_KEYS.COMPLETED_RECORDS) || '[]');
-          data.records.forEach(remote => {
-            const matchedSub = SUBJECTS_META.find(s => s.name === remote.mapel);
-            const normalized = {
-              ...remote,
-              subjectId: matchedSub ? matchedSub.id : 'pancasila',
-              synced: true
-            };
-            const idx = existing.findIndex(e => e.uniqueKey === normalized.uniqueKey);
-            if (idx === -1) existing.push(normalized);
-            else existing[idx] = normalized;
-          });
-          localStorage.setItem(STORAGE_KEYS.COMPLETED_RECORDS, JSON.stringify(existing));
-          renderAdminTable();
-          showToast(`✓ Berhasil menyinkronkan ${data.records.length} data dari Google Sheets!`);
+        const resp = await fetch(`${scriptUrl}?t=${Date.now()}`, { method: 'GET', redirect: 'follow' });
+        const json = await resp.json();
+        if (json && json.status === 'ok') {
+          const count = Array.isArray(json.data) ? json.data.length : 0;
+          statusText.textContent = `✅ Koneksi Server BERHASIL! Ditemukan ${count} data peserta di Google Sheets.`;
+          document.getElementById('adminLastSyncTime').textContent = new Date().toLocaleTimeString('id-ID');
+          showToast(`✅ Koneksi berhasil! (${count} data di Google Sheets)`);
+        } else {
+          statusText.textContent = '⚠️ Server merespons, namun format data tidak sesuai. Pastikan deployment Web App versi terbaru.';
+          showToast('⚠️ Format respons server tidak sesuai.');
         }
       } catch (err) {
-        showToast('⚠️ Gagal mengambil data dari Google Sheets. Periksa izin deployment Web App.');
+        statusText.textContent = '❌ Gagal terhubung ke Google Sheets. Pastikan akses Web App diatur ke "Siapa saja (Anyone)".';
+        showToast('❌ Gagal terhubung ke server Google Sheets.');
+      }
+    }
+
+    async function fetchFromGoogleSheets(showNotif = true) {
+      const scriptUrl = getActiveScriptUrl();
+      const syncBtn = document.getElementById('btnSyncSheets');
+      const statusText = document.getElementById('adminSyncStatusText');
+
+      if (!scriptUrl) {
+        if (showNotif) showToast('⚠️ URL Web App Google Apps Script belum diatur!');
+        return;
+      }
+
+      if (syncBtn) {
+        syncBtn.disabled = true;
+        syncBtn.textContent = '⏳ Menyinkronkan...';
+      }
+      if (statusText) {
+        statusText.textContent = '⏳ Mengambil data rekap nilai terbaru dari Google Sheets...';
+      }
+      if (showNotif) showToast('⏳ Mengambil rekap data dari Google Sheets...');
+
+      try {
+        const resp = await fetch(`${scriptUrl}?t=${Date.now()}`, { method: 'GET', redirect: 'follow' });
+        const res = await resp.json();
+        const remoteList = Array.isArray(res.data) ? res.data : (Array.isArray(res.records) ? res.records : []);
+
+        if (res && (res.status === 'ok' || res.status === 'success')) {
+          const existing = JSON.parse(localStorage.getItem(STORAGE_KEYS.COMPLETED_RECORDS) || '[]');
+          remoteList.forEach(remote => {
+            const matchedSub = SUBJECTS_META.find(s => s.name === remote.mapel || s.id === remote.mapel);
+            const subId = matchedSub ? matchedSub.id : 'pancasila';
+            const cleanNisn = String(remote.nisn || '').replace(/^'/, '').trim();
+            const uKey = remote.id || remote.uniqueKey || `${cleanNisn.toUpperCase()}_${subId}`;
+
+            let formattedTime = '-';
+            if (remote.waktu || remote.waktuSelesai) {
+              const parsedDate = new Date(remote.waktu || remote.waktuSelesai);
+              formattedTime = !isNaN(parsedDate.getTime())
+                ? parsedDate.toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })
+                : String(remote.waktu || remote.waktuSelesai);
+            }
+
+            const normalized = {
+              id: uKey,
+              uniqueKey: uKey,
+              nisn: cleanNisn,
+              nama: remote.nama || '-',
+              kelas: remote.kelas || '-',
+              subjectId: subId,
+              mapel: matchedSub ? matchedSub.name : (remote.mapel || '-'),
+              benar: Number(remote.benar) || 0,
+              salah: Number(remote.salah) || 0,
+              kosong: Number(remote.kosong) || 0,
+              skor: Number(remote.skor ?? remote.skorMentah) || 0,
+              skorMentah: Number(remote.skor ?? remote.skorMentah) || 0,
+              skorMaks: Number(remote.skorMaks) || 40,
+              nilai: Number(remote.nilai ?? remote.nilaiAkhir) || 0,
+              nilaiAkhir: Number(remote.nilai ?? remote.nilaiAkhir) || 0,
+              durasi: remote.durasi || '-',
+              pelanggaran: Number(remote.pelanggaran ?? remote.violations) || 0,
+              violations: Number(remote.pelanggaran ?? remote.violations) || 0,
+              waktuSelesai: formattedTime,
+              synced: true
+            };
+
+            const idx = existing.findIndex(e =>
+              e.uniqueKey === normalized.uniqueKey ||
+              (String(e.nisn).trim() === normalized.nisn && e.mapel === normalized.mapel)
+            );
+            if (idx === -1) existing.push(normalized);
+            else existing[idx] = { ...existing[idx], ...normalized };
+          });
+
+          localStorage.setItem(STORAGE_KEYS.COMPLETED_RECORDS, JSON.stringify(existing));
+          renderAdminTable();
+
+          if (statusText) {
+            statusText.textContent = `✅ Tersinkronisasi: ${remoteList.length} data dari Google Sheets berhasil dimuat.`;
+          }
+          document.getElementById('adminLastSyncTime').textContent = `Update: ${new Date().toLocaleTimeString('id-ID')}`;
+          if (showNotif) showToast(`✅ Berhasil menyinkronkan ${remoteList.length} data dari Google Sheets!`);
+        } else {
+          if (statusText) statusText.textContent = '⚠️ Respons Google Sheets belum valid. Periksa deployment Web App.';
+        }
+      } catch (err) {
+        if (statusText) {
+          statusText.textContent = '⚠️ Gagal menarik data dari Google Sheets (menampilkan data lokal tersimpan).';
+        }
+        if (showNotif) showToast('⚠️ Gagal mengambil data dari Google Sheets. Periksa izin akses Web App (Anyone).');
+      } finally {
+        if (syncBtn) {
+          syncBtn.disabled = false;
+          syncBtn.textContent = '🔄 Sinkronkan dari Google Sheets';
+        }
       }
     }
 
